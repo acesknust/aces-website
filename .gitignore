@@ -11,3 +11,6 @@ media/
 staticfiles/
 .env
 .env.local
+
+db.sqlite3-wal
+db.sqlite3-shm

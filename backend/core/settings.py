@@ -90,53 +90,70 @@ import dj_database_url
 import sys
 
 # Database Configuration
-# In Production (DEBUG=False), we REQUIRE a real database.
-# Falling back to SQLite in production is DANGEROUS on ephemeral filesystems.
+#
+# Production runs SQLite on a Fly.io persistent volume, configured via
+# SQLITE_DB_PATH (e.g. /data/db.sqlite3). The volume is what makes this safe:
+# without it the database file disappears on every deploy.
+#
+# SQLite is workable here only because write volume is tiny. Keep every process
+# that touches the DB (web, Celery worker, and Celery beat — beat uses the
+# DB-backed scheduler and results are stored via django-db) on ONE machine with
+# the volume attached. Do not scale to multiple Machines.
+#
+# PostgreSQL is still supported: set DATABASE_URL and it takes effect unless
+# SQLITE_DB_PATH is also set.
 
-# Check if we're in a build phase (collectstatic, migrate, etc.)
-# During build, DATABASE_URL may not be available yet
 IS_BUILD_PHASE = 'collectstatic' in sys.argv or 'migrate' in sys.argv
 
-if DEBUG:
-    # Development: Use SQLite for convenience
-    DATABASES = {
+SQLITE_DB_PATH = os.environ.get('SQLITE_DB_PATH')
+DATABASE_URL = os.environ.get('DATABASE_URL')
+
+SQLITE_OPTIONS = {
+    # Wait for the write lock instead of raising "database is locked".
+    'timeout': 20,
+    # WAL lets readers proceed while a writer holds the lock. Durability is left
+    # at SQLite's default (synchronous=FULL) since write volume is negligible.
+    'init_command': 'PRAGMA journal_mode=WAL;',
+    # Take the write lock up front, otherwise two deferred transactions that
+    # both try to upgrade deadlock and SQLite fails fast with "database is locked".
+    'transaction_mode': 'IMMEDIATE',
+}
+
+
+def sqlite_database(name):
+    db_path = Path(name).expanduser()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
+            'NAME': str(db_path),
+            'OPTIONS': dict(SQLITE_OPTIONS),
         }
     }
+
+
+if SQLITE_DB_PATH:
+    DATABASES = sqlite_database(SQLITE_DB_PATH)
+    print(f"DATABASE MODE: SQLite ({SQLITE_DB_PATH})")
+elif DATABASE_URL:
+    DATABASES = {
+        'default': dj_database_url.config(
+            default=DATABASE_URL,
+            conn_max_age=600,
+            ssl_require=True
+        )
+    }
+    print("DATABASE MODE: PostgreSQL (DATABASE_URL)")
+elif DEBUG or IS_BUILD_PHASE:
+    # Local development and build phase keep using a repo-local file.
+    DATABASES = sqlite_database(BASE_DIR / 'db.sqlite3')
     print("DATABASE MODE: Development (SQLite)")
 else:
-    # Production: REQUIRE DATABASE_URL for runtime, but allow build phase to proceed
-    database_url = os.environ.get('DATABASE_URL')
-    
-    if database_url:
-        # DATABASE_URL is set, use PostgreSQL
-        DATABASES = {
-            'default': dj_database_url.config(
-                default=database_url,
-                conn_max_age=600,
-                ssl_require=True
-            )
-        }
-        print("DATABASE MODE: Production (PostgreSQL)")
-    elif IS_BUILD_PHASE:
-        # During build phase, use SQLite temporarily for collectstatic
-        # This is safe because collectstatic doesn't need actual data
-        DATABASES = {
-            'default': {
-                'ENGINE': 'django.db.backends.sqlite3',
-                'NAME': BASE_DIR / 'db.sqlite3',
-            }
-        }
-        print("DATABASE MODE: Build Phase (Temporary SQLite - OK)")
-    else:
-        # Runtime without DATABASE_URL - this is a fatal error
-        raise Exception(
-            "FATAL: DATABASE_URL environment variable is not set. "
-            "Production deployments require a PostgreSQL database. "
-            "Please configure DATABASE_URL in your environment."
-        )
+    raise Exception(
+        "FATAL: no database configured. Set SQLITE_DB_PATH to a file on a "
+        "persistent volume (e.g. /data/db.sqlite3), or set DATABASE_URL to "
+        "use PostgreSQL."
+    )
 
 AUTH_PASSWORD_VALIDATORS = [
     { 'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator', },
