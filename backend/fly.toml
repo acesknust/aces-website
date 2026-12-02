@@ -1,0 +1,43 @@
+# Fly.io deployment for the Django backend.
+#
+# The SQLite database lives on the `aces_data` volume mounted at /data.
+# Create it once, in the same region as the app:
+#
+#   fly volumes create aces_data --size 1 --region jnb
+#   fly secrets set SECRET_KEY=... REDIS_URL=... ALLOWED_HOSTS=...
+#   fly secrets unset DATABASE_URL      # SQLite is the runtime database now
+#
+# Keep exactly ONE Machine running. A Fly volume attaches to a single Machine,
+# and web + Celery worker + beat must share the same database file, so do not
+# scale this app horizontally.
+#
+# Note: no [deploy] release_command here on purpose — Fly runs release commands
+# in a throwaway Machine *without* volumes mounted, so migrations would apply to
+# a database that is immediately discarded. Migrations run in start.sh instead.
+
+app = "aces-backend"
+primary_region = "jnb"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  DEBUG = "False"
+  SQLITE_DB_PATH = "/data/db.sqlite3"
+  PORT = "8080"
+
+[mounts]
+  source = "aces_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

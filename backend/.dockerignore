@@ -1,0 +1,15 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.log
+logs/
+media/
+staticfiles/
+db.sqlite3
+db.sqlite3-wal
+db.sqlite3-shm
+.env
+.env.local
+.git/
+.production
